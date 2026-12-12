@@ -1,8 +1,6 @@
 import re
 import sqlite3
 import pandas as pd
-from sqlalchemy import create_engine, text
-from sqlalchemy.pool import StaticPool
 
 FORBIDDEN_SQL_KEYWORDS = (
     "INSERT",
@@ -98,26 +96,17 @@ def dataframe_to_database(df, table_name):
         table_name (str): Name of the table within the database.
 
     Returns:
-        Engine: SQLAlchemy Engine locked to read-only SELECT queries.
+        sqlite3.Connection: SQLite connection locked to read-only SELECT queries.
     """
     safe_df = normalize_dataframe_dates(df)
     safe_table = sanitize_table_name(table_name)
 
-    engine = create_engine(
-        "sqlite:///:memory:",
-        echo=False,
-        connect_args={"check_same_thread": False},
-        poolclass=StaticPool,
-    )
-    safe_df.to_sql(name=safe_table, con=engine, index=False, if_exists="replace")
-
-    with engine.connect() as conn:
-        conn.execute(text("PRAGMA query_only = ON"))
-        dbapi_conn = getattr(conn.connection, "dbapi_connection", None)
-        if dbapi_conn is not None and hasattr(dbapi_conn, "set_authorizer"):
-            dbapi_conn.set_authorizer(_readonly_authorizer)
-
-    return engine
+    conn = sqlite3.connect(":memory:", check_same_thread=False)
+    safe_df.to_sql(name=safe_table, con=conn, index=False, if_exists="replace")
+    conn.commit()
+    conn.execute("PRAGMA query_only = ON")
+    conn.set_authorizer(_readonly_authorizer)
+    return conn
 
 
 def strip_markdown_fences(response):
@@ -170,24 +159,23 @@ def handle_response(response):
     return validate_select_query(extracted)
 
 
-def _run_readonly_select(engine, query):
+def _run_readonly_select(conn, query):
     """Execute a validated SELECT query on a read-only connection and return (columns, rows)."""
     cleaned_query = validate_select_query(query)
-    with engine.connect() as conn:
-        conn.execute(text("PRAGMA query_only = ON"))
-        result = conn.execute(text(cleaned_query))
-        columns = list(result.keys())
-        rows = result.fetchall()
-        return columns, rows
+    conn.execute("PRAGMA query_only = ON")
+    cursor = conn.execute(cleaned_query)
+    columns = [desc[0] for desc in (cursor.description or [])]
+    rows = cursor.fetchall()
+    return columns, rows
 
 
-def execute_query(engine, query):
+def execute_query(conn, query):
     """Execute a validated SELECT query and return raw row tuples."""
-    _, rows = _run_readonly_select(engine, query)
+    _, rows = _run_readonly_select(conn, query)
     return rows
 
 
-def execute_query_df(engine, query):
+def execute_query_df(conn, query):
     """Execute a validated SELECT query and return results as a pandas DataFrame."""
-    columns, rows = _run_readonly_select(engine, query)
-    return pd.DataFrame([tuple(r) for r in rows], columns=columns)
+    columns, rows = _run_readonly_select(conn, query)
+    return pd.DataFrame(rows, columns=columns)

@@ -1,7 +1,6 @@
 import unittest
 from types import SimpleNamespace
 import pandas as pd
-from sqlalchemy import text
 
 import db_utils
 import gemini_utils
@@ -18,7 +17,10 @@ class TestSQLSafetyAndDBUtils(unittest.TestCase):
                 "PRODUCTLINE": ["Motorcycles", "Motorcycles"],
             }
         )
-        self.engine = db_utils.dataframe_to_database(self.df, "Sales")
+        self.db = db_utils.dataframe_to_database(self.df, "Sales")
+
+    def tearDown(self):
+        self.db.close()
 
     def test_strip_markdown_fences(self):
         fenced = "```sql\nSELECT COUNT(*) FROM Sales;\n```"
@@ -49,7 +51,7 @@ class TestSQLSafetyAndDBUtils(unittest.TestCase):
 
     def test_date_normalization_and_readonly_execution(self):
         result_df = db_utils.execute_query_df(
-            self.engine,
+            self.db,
             "SELECT ORDERNUMBER, ORDERDATE FROM Sales ORDER BY ORDERDATE ASC",
         )
         self.assertEqual(len(result_df), 2)
@@ -57,11 +59,10 @@ class TestSQLSafetyAndDBUtils(unittest.TestCase):
         self.assertEqual(result_df.iloc[1]["ORDERDATE"], "2003-05-07")
 
     def test_sqlite_authorizer_blocks_direct_writes(self):
-        with self.engine.connect() as conn:
-            with self.assertRaises(Exception):
-                conn.execute(text("DROP TABLE Sales"))
-            with self.assertRaises(Exception):
-                conn.execute(text("PRAGMA query_only = OFF"))
+        with self.assertRaises(Exception):
+            self.db.execute("DROP TABLE Sales")
+        with self.assertRaises(Exception):
+            self.db.execute("PRAGMA query_only = OFF")
 
     def test_sanitize_table_name(self):
         self.assertEqual(db_utils.sanitize_table_name("my-sales data.csv"), "my_sales_data")
