@@ -1,52 +1,60 @@
-# Talking to Your Database: A Look at Text2SQL
+# Text2SQL
 
-If you've ever watched a marketing manager or a sales lead wait on an analyst to write a "quick" SQL query, you know the friction. Questions like "what were our top products last quarter?" shouldn't require a middleman who knows JOINs and WHERE clauses. That's the gap [Text2SQL](https://github.com/Aayush4396/Text2SQL), an open-source project by developer Aayush4396, is trying to close.
+Ask plain-English questions about tabular sales data and get conversational answers powered by Google Gemini and SQLite.
 
 ## What It Does
 
-Text2SQL is a chatbot that turns plain English questions into SQL queries and runs them against a database, returning the answer in a conversational format. No SQL knowledge required — you type a business question, and the tool handles the translation, execution, and explanation.
+Text2SQL turns natural-language questions into read-only SQLite `SELECT` queries, executes them against an in-memory database, and formats the results into a concise response or Markdown table inside a Chainlit chat UI.
 
-It ships with a demo dataset: a sample business sales table with 25 columns and 3,000 rows, so you can try it out of the box before pointing it at your own data.
+It ships with a sample sales dataset ([`data/sales_data_sample.csv`](data/sales_data_sample.csv)) containing **17 columns** and **2,823 rows**, loaded into a table named `Sales`.
 
-## How It's Built
+## Stack
 
-The project leans on a fairly modern, lightweight AI-app stack:
+- **Google Gemini (`gemini-3.8-flash`)** via the `google-genai` SDK for SQL generation and result formatting.
+- **Chainlit** for the authenticated chat interface.
+- **SQLAlchemy + SQLite** (`PRAGMA query_only = ON` and strict `SELECT` validation) for safe, read-only query execution.
+- **Pandas** for loading the CSV dataset.
 
-- **Google Gemini Pro** as the LLM doing the heavy lifting — parsing the user's natural-language question and generating the corresponding SQL.
-- **LangChain** to orchestrate the flow between the user's input, the LLM, and query execution.
-- **Chainlit** for the front end, giving the whole thing a polished, ChatGPT-style chat interface without needing to build a UI from scratch.
-- **Python** tying it all together on the backend.
+## Project Structure
 
-The codebase itself is compact and easy to trace:
+- `main.py`: Chainlit entry point, environment-backed password authentication, per-session chat setup, and error handling.
+- `gemini_utils.py`: `google-genai` client/chat helpers, schema prompt builder, and response formatter.
+- `db_utils.py`: Read-only SQLite setup, Markdown code-fence stripping, `SELECT`-only validation, and query execution.
+- `data/sales_data_sample.csv`: Sample sales dataset (17 columns, 2,823 rows).
 
-- `main.py` handles the overall interaction flow.
-- `gemini_utils.py` is where the LLM integration lives — this is the piece responsible for turning "show me my best-selling region" into an actual SQL statement.
-- `db_utils.py` handles the database side: running the generated query and returning results.
-- `data/` holds the sample dataset for testing.
+## Getting Started
 
-That separation of concerns — LLM logic, database logic, and app orchestration each in their own file — makes it a nice reference project if you're trying to understand how these text-to-SQL tools are typically wired together.
+1. **Clone the repository and install dependencies**
 
-## How It Works, Step by Step
+   ```bash
+   git clone https://github.com/Aayush4396/Text2SQL.git
+   cd Text2SQL
+   pip install -r requirements.txt
+   ```
 
-1. A user types a business question in plain English inside the Chainlit chat window.
-2. The question gets sent to Gemini Pro, which parses intent and generates a SQL query.
-3. That query runs against the connected dataset (the sample sales data, by default).
-4. The results come back and are presented conversationally, rather than as a raw table dump.
+2. **Configure environment variables**
 
-## Getting It Running
+   Copy `.env.example` to `.env` and fill in your values:
 
-Setup is about as straightforward as these projects get. Clone the repo, install the dependencies from `requirements.txt`, and drop your API keys — Gemini, Literal, and Chainlit — into a `.env` file. From there, `python main.py` launches the Chainlit interface in your browser. There's even a demo video (`public/Demo.mp4`) if you want to see it in action before setting it up yourself.
+   ```env
+   GEMINI_API_KEY=your-gemini-api-key-here
+   APP_USERNAME=your-login-username
+   APP_PASSWORD=your-strong-password
+   CHAINLIT_AUTH_SECRET=your-chainlit-auth-secret
+   ```
 
-## Why This Kind of Tool Matters
+   - Generate a `CHAINLIT_AUTH_SECRET` with `chainlit create-secret`.
+   - `API_KEY` is also accepted as a fallback for `GEMINI_API_KEY`.
+   - You can optionally set `GEMINI_MODEL` to override the default `gemini-3.8-flash`.
 
-Text-to-SQL isn't a new idea, but projects like this one make the concept tangible and hackable. A few things stand out:
+3. **Run the app**
 
-- **It democratizes data access.** Non-technical stakeholders can query a database directly instead of routing every question through a data team.
-- **It's extensible by design.** The README is explicit that you can swap out the LLM or the underlying database connection with minimal changes, which makes it a solid starting template rather than a closed product.
-- **It's a good learning project.** If you want to understand how LangChain, an LLM, and a chat UI framework like Chainlit fit together in a real (if small-scale) application, this repo is a compact, readable example.
+   ```bash
+   chainlit run main.py
+   ```
 
-## Worth Noting
+   Open the URL printed by Chainlit (by default `http://localhost:8000`) and sign in with `APP_USERNAME` and `APP_PASSWORD`.
 
-This is a young, small project — at the time of writing it has no stars or forks yet, and it's built around a single sample dataset rather than a production-grade database layer. It's best thought of as a proof-of-concept or a learning resource rather than something you'd drop into a production BI stack as-is. But for anyone curious about how "chat with your data" tools work under the hood, or looking for a lightweight starting point to build their own, it's a clean and approachable codebase to dig into.
+## Repo
 
-**Repo:** [github.com/Aayush4396/Text2SQL](https://github.com/Aayush4396/Text2SQL)
+[github.com/Aayush4396/Text2SQL](https://github.com/Aayush4396/Text2SQL)
