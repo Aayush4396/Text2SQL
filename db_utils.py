@@ -1,4 +1,6 @@
 import re
+import sqlite3
+import pandas as pd
 from sqlalchemy import create_engine, text
 from sqlalchemy.pool import StaticPool
 
@@ -28,6 +30,65 @@ _FORBIDDEN_PATTERN = re.compile(
     re.IGNORECASE,
 )
 
+_ALLOWED_AUTHORIZER_ACTIONS = {
+    sqlite3.SQLITE_SELECT,
+    sqlite3.SQLITE_READ,
+    sqlite3.SQLITE_FUNCTION,
+    getattr(sqlite3, "SQLITE_RECURSIVE", 33),
+}
+
+
+def _readonly_authorizer(action, arg1, arg2, db_name, trigger_name):
+    """SQLite C-level authorizer permitting only read-only SELECT operations."""
+    if action in _ALLOWED_AUTHORIZER_ACTIONS:
+        return sqlite3.SQLITE_OK
+    if action == sqlite3.SQLITE_PRAGMA:
+        if (arg1 or "").lower() == "query_only" and (
+            arg2 is None or str(arg2).upper() in ("ON", "1", "TRUE")
+        ):
+            return sqlite3.SQLITE_OK
+    return sqlite3.SQLITE_DENY
+
+
+def normalize_dataframe_dates(df):
+    """Normalize date-like string columns into ISO YYYY-MM-DD (or ISO datetime) strings."""
+    normalized = df.copy()
+    for col in normalized.columns:
+        if not ("date" in str(col).lower() or "time" in str(col).lower()):
+            continue
+        if not (
+            pd.api.types.is_object_dtype(normalized[col])
+            or pd.api.types.is_string_dtype(normalized[col])
+        ):
+            continue
+
+        non_null = normalized[col].dropna()
+        if non_null.empty:
+            continue
+
+        parsed = pd.to_datetime(non_null, errors="coerce")
+        if parsed.notna().mean() < 0.8:
+            continue
+
+        full_parsed = pd.to_datetime(normalized[col], errors="coerce")
+        has_time = (
+            (full_parsed.dropna().dt.hour != 0).any()
+            or (full_parsed.dropna().dt.minute != 0).any()
+            or (full_parsed.dropna().dt.second != 0).any()
+        )
+        fmt = "%Y-%m-%d %H:%M:%S" if has_time else "%Y-%m-%d"
+        normalized[col] = full_parsed.dt.strftime(fmt)
+    return normalized
+
+
+def sanitize_table_name(name):
+    """Convert an arbitrary filename or label into a safe SQLite identifier."""
+    stem = re.sub(r"\.[^.]+$", "", str(name or "").strip())
+    cleaned = re.sub(r"[^A-Za-z0-9_]+", "_", stem).strip("_")
+    if not cleaned or cleaned[0].isdigit():
+        cleaned = f"table_{cleaned}" if cleaned else "Sales"
+    return cleaned
+
 
 def dataframe_to_database(df, table_name):
     """Convert a pandas DataFrame into a read-only in-memory SQLite database.
@@ -37,17 +98,25 @@ def dataframe_to_database(df, table_name):
         table_name (str): Name of the table within the database.
 
     Returns:
-        Engine: SQLAlchemy Engine configured for read-only queries.
+        Engine: SQLAlchemy Engine locked to read-only SELECT queries.
     """
+    safe_df = normalize_dataframe_dates(df)
+    safe_table = sanitize_table_name(table_name)
+
     engine = create_engine(
         "sqlite:///:memory:",
         echo=False,
         connect_args={"check_same_thread": False},
         poolclass=StaticPool,
     )
-    df.to_sql(name=table_name, con=engine, index=False, if_exists="replace")
+    safe_df.to_sql(name=safe_table, con=engine, index=False, if_exists="replace")
+
     with engine.connect() as conn:
         conn.execute(text("PRAGMA query_only = ON"))
+        dbapi_conn = getattr(conn.connection, "dbapi_connection", None)
+        if dbapi_conn is not None and hasattr(dbapi_conn, "set_authorizer"):
+            dbapi_conn.set_authorizer(_readonly_authorizer)
+
     return engine
 
 
@@ -64,24 +133,12 @@ def strip_markdown_fences(response):
     else:
         text_val = text_val.strip("`").strip()
 
-    # Handle bare language prefix such as "sql\nSELECT ..."
     text_val = re.sub(r"^sql\s+", "", text_val, flags=re.IGNORECASE).strip()
     return text_val
 
 
 def validate_select_query(query):
-    """Validate that a SQL string is a single read-only SELECT statement.
-
-    Args:
-        query (str): SQL query string to validate.
-
-    Returns:
-        str: Normalized single SELECT SQL statement.
-
-    Raises:
-        ValueError: If the query is empty, multi-statement, contains comments,
-            or attempts non-SELECT / write / DDL operations.
-    """
+    """Validate that a SQL string is a single read-only SELECT statement."""
     cleaned = (query or "").strip()
     if cleaned.endswith(";"):
         cleaned = cleaned[:-1].strip()
@@ -108,30 +165,29 @@ def validate_select_query(query):
 
 
 def handle_response(response):
-    """Extract and validate a SELECT SQL query from a Gemini response.
-
-    Args:
-        response: Gemini response object or string.
-
-    Returns:
-        str: Validated SELECT SQL query.
-    """
+    """Extract and validate a SELECT SQL query from a Gemini response."""
     extracted = strip_markdown_fences(response)
     return validate_select_query(extracted)
 
 
-def execute_query(engine, query):
-    """Execute a validated SELECT query on a read-only database connection.
-
-    Args:
-        engine: SQLAlchemy engine object.
-        query (str): SQL query to execute.
-
-    Returns:
-        list: List of result rows.
-    """
+def _run_readonly_select(engine, query):
+    """Execute a validated SELECT query on a read-only connection and return (columns, rows)."""
     cleaned_query = validate_select_query(query)
     with engine.connect() as conn:
         conn.execute(text("PRAGMA query_only = ON"))
         result = conn.execute(text(cleaned_query))
-        return result.fetchall()
+        columns = list(result.keys())
+        rows = result.fetchall()
+        return columns, rows
+
+
+def execute_query(engine, query):
+    """Execute a validated SELECT query and return raw row tuples."""
+    _, rows = _run_readonly_select(engine, query)
+    return rows
+
+
+def execute_query_df(engine, query):
+    """Execute a validated SELECT query and return results as a pandas DataFrame."""
+    columns, rows = _run_readonly_select(engine, query)
+    return pd.DataFrame([tuple(r) for r in rows], columns=columns)
